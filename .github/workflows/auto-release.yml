@@ -40,8 +40,8 @@ jobs:
           done
           echo "watched paths: ${watched[*]}"
 
-          # 找到最新的 vX.Y.Z tag
-          last_tag=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1 || true)
+          # 找到最新的 vX.Y.Z 稳定 tag（排除 beta/alpha 预发布标签）
+          last_tag=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
           echo "last_tag=${last_tag:-<none>}"
           echo "last_tag=$last_tag" >> "$GITHUB_OUTPUT"
 

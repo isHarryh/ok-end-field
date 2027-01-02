@@ -324,7 +324,10 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(meta["tag"], "v2.0.0")
 
     def test_check_now_rechecks_after_a_ready_install(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(installer_mod.time, "monotonic", return_value=1000.0),
+        ):
             with FakeReleaseHost(tag="v1.0.0") as host, _point_at(host):
                 installer = self._installer(directory, ttl=3600.0)
                 first = installer.ensure_installed()
@@ -335,6 +338,18 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), newer)
             meta = json.loads((Path(directory) / "installed.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["tag"], "v2.0.0")
+
+    def test_existing_install_checks_for_updates_before_the_first_ttl_window(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(installer_mod.time, "monotonic", return_value=1000.0),
+        ):
+            with FakeReleaseHost(tag="v1.0.0") as host, _point_at(host):
+                self.assertIsNotNone(self._installer(directory, ttl=3600.0).ensure_installed())
+            newer = b"MZ" + b"new" * 200
+            with FakeReleaseHost(tag="v2.0.0", asset_bytes=newer) as host, _point_at(host):
+                path = self._installer(directory, ttl=3600.0).ensure_installed()
+            self.assertEqual(path.read_bytes(), newer)
 
     def test_failed_download_does_not_replace_a_working_build(self):
         with tempfile.TemporaryDirectory() as directory:

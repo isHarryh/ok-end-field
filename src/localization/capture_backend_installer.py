@@ -315,7 +315,7 @@ class CaptureBackendInstaller:
         self._cooldown = float(cooldown)
 
         self._lock = threading.Lock()
-        self._checked_at = 0.0
+        self._checked_at = float("-inf")
         self._next_attempt_at = 0.0
         self._warned: set[str] = set()
         #: 已确认可用的 exe 与其大小，稳态下只做一次 stat 就返回
@@ -382,15 +382,17 @@ class CaptureBackendInstaller:
     # ------------------------------------------------------------------ #
     # 对外
     # ------------------------------------------------------------------ #
-    def ensure_installed(self, *, allow_network: bool = True) -> Path | None:
+    def ensure_installed(self, *, allow_network: bool = True, force: bool = False) -> Path | None:
         """返回可用的 exe 路径；没有且拿不到时返回 ``None``。
 
         ``allow_network=False`` 时只认本地已有文件（关掉自动启动后不该偷偷联网）。
+        ``force=True`` 时跳过就绪快路径、TTL 与失败冷却，但仍保留旧版就绪缓存，
+        供手动检查使用。
         """
 
         exe = self.executable_path()
-        # 稳态快路径：一次 stat，不联网、不哈希。
-        if self._ready is not None and exe.is_file() and exe.stat().st_size == self._ready_size:
+        # 稳态快路径：一次 stat，不联网、不哈希。手动检查时绕过，但不破坏缓存。
+        if not force and self._ready is not None and exe.is_file() and exe.stat().st_size == self._ready_size:
             return exe
 
         if not allow_network:
@@ -401,10 +403,11 @@ class CaptureBackendInstaller:
             installed = self._read_installed()
             have_local = exe.is_file() and installed is not None and exe.stat().st_size == installed.size
 
-            if now < self._next_attempt_at:
+            if force:
+                self._warned.clear()
+            elif now < self._next_attempt_at:
                 return self._mark_ready(exe) if have_local else (exe if exe.is_file() else None)
-            if have_local and now - self._checked_at < self._ttl:
-                self._checked_at = self._checked_at or now
+            if not force and have_local and now - self._checked_at < self._ttl:
                 return self._mark_ready(exe)
 
             release = fetch_latest_release(timeout=self._request_timeout)
@@ -490,12 +493,6 @@ class CaptureBackendInstaller:
         self._info(f"实验技术：抓包后端 {release.tag} 已就绪{suffix}")
 
     def check_now(self) -> Path | None:
-        """用户手动触发的一次检查；忽略 TTL 与已就绪缓存，但仍受并发锁保护。"""
+        """用户手动触发的一次检查；忽略 TTL、冷却与就绪快路径，但仍受并发锁保护。"""
 
-        with self._lock:
-            self._checked_at = 0.0
-            self._next_attempt_at = 0.0
-            self._ready = None
-            self._ready_size = -1
-            self._warned.clear()
-        return self.ensure_installed(allow_network=True)
+        return self.ensure_installed(allow_network=True, force=True)
