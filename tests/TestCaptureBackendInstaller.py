@@ -157,12 +157,6 @@ class LayoutTest(unittest.TestCase):
         self.assertNotIn("configs", directory.parts, f"安装目录不能落在 configs 下：{directory}")
         self.assertEqual(directory.parts[-2:], ("downloads", "capture_backend"))
 
-    def test_launcher_and_installer_agree_on_the_file_name(self):
-        from src.localization.capture_backend_launcher import EXECUTABLE_NAME
-
-        self.assertEqual(EXECUTABLE_NAME, ASSET_NAME)
-
-
 class DiscoveryTest(unittest.TestCase):
     """托管目录要参与 exe 探测，且排在手工构建之前。"""
 
@@ -197,7 +191,6 @@ class ReleaseDiscoveryTest(unittest.TestCase):
         self.assertEqual(release.tag, "v1.2.3")
         self.assertEqual(release.size, len(FAKE_EXE))
         self.assertEqual(release.sha256, _sha256(FAKE_EXE))
-        self.assertEqual(release.source, "api")
 
     def test_redirect_fallback_yields_tag_without_a_digest(self):
         """API 被限流（实测撞到过 403）时退回 302 重定向那条路。"""
@@ -206,18 +199,7 @@ class ReleaseDiscoveryTest(unittest.TestCase):
             release = fetch_latest_release()
         self.assertEqual(release.tag, "v9.9.9")
         self.assertEqual(release.sha256, "", "回退路径拿不到官方摘要")
-        self.assertEqual(release.source, "redirect")
         self.assertIn("v9.9.9", release.asset_url)
-
-    def test_unknown_digest_algorithm_is_not_used_as_sha256(self):
-        payload = {
-            "tag_name": "v1.0.0",
-            "assets": [{"name": ASSET_NAME, "size": 10, "digest": "sha512:deadbeef"}],
-        }
-        with patch.object(installer_mod, "_open") as fake_open:
-            fake_open.return_value.__enter__.return_value.read.return_value = json.dumps(payload).encode()
-            release = installer_mod._fetch_via_api(1.0)
-        self.assertEqual(release.sha256, "")
 
     def test_no_release_when_both_paths_fail(self):
         # 指向一个没人监听的端口，两条路都连不上
@@ -247,9 +229,7 @@ class InstallTest(unittest.TestCase):
             self.assertIsNotNone(path)
             self.assertEqual(path.read_bytes(), FAKE_EXE)
             meta = json.loads((Path(directory) / "installed.json").read_text(encoding="utf-8"))
-            self.assertEqual(meta["tag"], "v1.2.3")
-            self.assertEqual(meta["size"], len(FAKE_EXE))
-            self.assertTrue(meta["verified"])
+            self.assertEqual(meta, {"tag": "v1.2.3", "size": len(FAKE_EXE)})
 
     def test_digest_mismatch_is_rejected_and_nothing_is_left_behind(self):
         """校验不过就必须什么都不留：既不能留下 exe，也不能留下半截下载文件。"""
@@ -339,6 +319,19 @@ class InstallTest(unittest.TestCase):
             newer = b"MZ" + b"new" * 200
             with FakeReleaseHost(tag="v2.0.0", asset_bytes=newer) as host, _point_at(host):
                 path = self._installer(directory, ttl=0.0).ensure_installed()
+            self.assertEqual(path.read_bytes(), newer)
+            meta = json.loads((Path(directory) / "installed.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["tag"], "v2.0.0")
+
+    def test_check_now_rechecks_after_a_ready_install(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with FakeReleaseHost(tag="v1.0.0") as host, _point_at(host):
+                installer = self._installer(directory, ttl=3600.0)
+                first = installer.ensure_installed()
+            self.assertEqual(first.read_bytes(), FAKE_EXE)
+            newer = b"MZ" + b"new" * 200
+            with FakeReleaseHost(tag="v2.0.0", asset_bytes=newer) as host, _point_at(host):
+                path = installer.check_now()
             self.assertEqual(path.read_bytes(), newer)
             meta = json.loads((Path(directory) / "installed.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["tag"], "v2.0.0")

@@ -2343,7 +2343,6 @@ def patch_combat_config_forms() -> None:
 
 def patch_about_content_layout() -> None:
     """Give project links and update status the available text width."""
-    from ok.ui.qt import about as about_pkg
     from ok.ui.qt.about import AboutTab as about_tab_mod
     from ok.ui.qt.about.AboutTab import AboutTab
     from ok.ui.qt.about.LinksBar import LinksBar
@@ -2526,19 +2525,13 @@ def patch_about_content_layout() -> None:
 
         def _update_init(self: Any, *args: Any, **kwargs: Any) -> None:
             update_init(self, *args, **kwargs)
-            if hasattr(self, "status_label") and hasattr(self, "controls_layout"):
-                self.status_label.setMaximumWidth(16777215)
-                idx = self.controls_layout.indexOf(self.status_label)
-                if idx >= 0:
-                    self.controls_layout.setStretch(idx, 1)
-                for index in range(self.controls_layout.count()):
-                    item = self.controls_layout.itemAt(index)
-                    if item is not None and item.spacerItem() is not None:
-                        self.controls_layout.setStretch(index, 0)
+            self.status_label.setMaximumWidth(16777215)
+            index = self.controls_layout.indexOf(self.status_label)
+            if index >= 0:
+                self.controls_layout.setStretch(index, 1)
 
         _update_init._endfield_patched = True  # type: ignore
         UpdateCard.__init__ = _update_init
-    _ = about_pkg
 
 
 def patch_theme_acceleration() -> None:

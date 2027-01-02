@@ -1,23 +1,10 @@
 """下载并更新外部抓包后端（``endfield-capture-backend.exe``），并托管它的运行产物目录。
 
-:mod:`src.localization.capture_backend_launcher` 负责让后端**跑起来**，本模块负责让它**存在**
-——从 GitHub Release 取回可执行文件、在有新版时静默替换，以及管理它写出来的运行产物。
+安装位置放在应用目录下的 ``downloads/capture_backend/``，避免 18 MB 的 exe 落进 ``configs/``
+后撑破配置导出包。下载失败时保留旧版继续用；没有可用版本时返回 ``None``，由调用方决定提示。
 
-三条边界：
-
-* **下载是开关驱动的**：只有「使用实验技术」打开后才会走到这里（调用点在定位服务的
-  :meth:`~src.localization.minimap_position_mixin.MinimapPositionMixin.ensure_capture_backend`）。
-  关着的时候一次网络请求都不会发。
-* **安装位置避开 ``configs/``**：18 MB 的 exe 放进配置目录会让配置导出包超过导入侧的
-  16 MB 单文件上限（``config_transfer_patch._MAX_IMPORT_MEMBER_BYTES``），导出的包再也导不回来。
-  所以落在应用目录下的 ``downloads/capture_backend/``（已被 ``.gitignore`` 覆盖）。
-* **失败绝不阻断游戏**：拿不到新版就用手上这个旧的；一个都没有就明确报「后端不可用」，
-  由上层决定提示，而不是抛异常把启动打断。
-
-关于取版本的方式：GitHub 的 REST API 对**未认证**请求按 IP 限流（每小时 60 次，共享出口很容易
-撞上，实测就撞到过 403）。所以主路径先用 API（它额外给出 sha256 摘要，可以校验完整性），
-一旦不可用就退回**不加 API 的** ``/releases/latest`` 302 重定向拿 tag，再按约定拼资产 URL——
-这条路不消耗配额，代价是拿不到官方摘要，只能校验大小。
+版本发现优先走 GitHub API（附带官方 sha256 摘要），API 限流或不可用时退回不消耗配额的
+``/releases/latest`` 重定向，仅按文件大小校验。
 """
 
 from __future__ import annotations
@@ -37,13 +24,7 @@ from pathlib import Path
 
 __all__ = [
     "ASSET_NAME",
-    "CHECK_COOLDOWN_SECONDS",
-    "CHECK_TTL_SECONDS",
-    "GITHUB_OWNER",
-    "GITHUB_REPO",
     "CaptureBackendInstaller",
-    "InstalledInfo",
-    "ReleaseInfo",
     "fetch_latest_release",
     "installed_executable",
     "managed_install_dir",
@@ -156,10 +137,6 @@ class InstalledInfo:
 
     tag: str
     size: int
-    sha256: str
-    #: 安装时是否用官方摘要校验过完整性。走重定向回退路径时为 False。
-    verified: bool
-    installed_at: float
 
 
 @dataclass(frozen=True)
@@ -171,8 +148,6 @@ class ReleaseInfo:
     size: int | None
     #: 官方 sha256 摘要；空串表示拿不到（API 不可用时的回退路径）
     sha256: str
-    #: 来自哪条路：``api`` 或 ``redirect``
-    source: str
 
 
 def _sha256_file(path: Path, chunk: int = 1 << 20) -> str:
@@ -220,7 +195,6 @@ def _fetch_via_api(timeout: float) -> ReleaseInfo | None:
             asset_url=str(asset.get("browser_download_url") or _DOWNLOAD_TMPL.format(tag=tag)),
             size=int(size) if isinstance(size, (int, float)) and not isinstance(size, bool) else None,
             sha256=digest.lower(),
-            source="api",
         )
     return None
 
@@ -260,7 +234,6 @@ def _fetch_via_redirect(timeout: float) -> ReleaseInfo | None:
         asset_url=_DOWNLOAD_TMPL.format(tag=tag),
         size=None,
         sha256="",
-        source="redirect",
     )
 
 
@@ -295,7 +268,7 @@ def _download(
     on_progress: Callable[[int, int | None], None] | None,
     timeout: float,
 ) -> None:
-    """流式下载到 ``staging``；不在此处校验，由调用方校验后再原子替换。"""
+    """流式下载到 ``staging`` 并校验预期大小；摘要校验与原子替换由调用方完成。"""
 
     staging.parent.mkdir(parents=True, exist_ok=True)
     with _open(url, timeout=timeout) as response:
@@ -389,13 +362,7 @@ class CaptureBackendInstaller:
             return None
         if not tag or size <= 0:
             return None
-        return InstalledInfo(
-            tag=tag,
-            size=size,
-            sha256=str(raw.get("sha256") or ""),
-            verified=bool(raw.get("verified")),
-            installed_at=float(raw.get("installed_at") or 0.0),
-        )
+        return InstalledInfo(tag=tag, size=size)
 
     def _write_installed(self, info: InstalledInfo) -> None:
         self._directory.mkdir(parents=True, exist_ok=True)
@@ -502,9 +469,6 @@ class CaptureBackendInstaller:
             )
 
             actual_size = staging.stat().st_size
-            if size is not None and actual_size != size:
-                raise ValueError(f"大小不符：期望 {size}，实际 {actual_size}")
-
             actual_sha = _sha256_file(staging)
             verified = bool(release.sha256)
             if verified and actual_sha != release.sha256:
@@ -521,23 +485,17 @@ class CaptureBackendInstaller:
         finally:
             staging.unlink(missing_ok=True)
 
-        self._write_installed(
-            InstalledInfo(
-                tag=release.tag,
-                size=actual_size,
-                sha256=actual_sha,
-                verified=verified,
-                installed_at=time.time(),
-            )
-        )
+        self._write_installed(InstalledInfo(tag=release.tag, size=actual_size))
         suffix = "" if verified else "（未校验摘要）"
         self._info(f"实验技术：抓包后端 {release.tag} 已就绪{suffix}")
 
     def check_now(self) -> Path | None:
-        """用户手动触发的一次检查；忽略 TTL，但仍受并发锁保护。"""
+        """用户手动触发的一次检查；忽略 TTL 与已就绪缓存，但仍受并发锁保护。"""
 
         with self._lock:
             self._checked_at = 0.0
             self._next_attempt_at = 0.0
-        self._warned.clear()
+            self._ready = None
+            self._ready_size = -1
+            self._warned.clear()
         return self.ensure_installed(allow_network=True)

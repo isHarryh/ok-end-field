@@ -20,10 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-try:
-    from packaging.markers import Marker
-except ImportError:
-    Marker = None  # type: ignore[assignment]
+from packaging.markers import Marker
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "requirements.txt"
@@ -73,8 +70,6 @@ def marker_applies(marker: str | None) -> bool:
     """判断环境标记是否适用于 Windows x64 + Python 3.12（解析失败时终止，不静默放行）。"""
     if not marker:
         return True
-    if Marker is None:
-        raise SystemExit("packaging.markers 不可用，无法解析依赖标记")
     try:
         return bool(Marker(marker).evaluate(WINDOWS_ENV))
     except Exception as exc:
